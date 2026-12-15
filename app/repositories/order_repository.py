@@ -169,3 +169,19 @@ class OrderRepository:
         )
         result = self.db.execute(stmt)
         return int(result.rowcount or 0)
+
+    def list_all(
+        self,
+        *,
+        user_id: int | None,
+        status: str | None,
+        page: int,
+        page_size: int,
+    ) -> tuple[list[tuple[Order, int]], int]:
+        """管理员分页查询全部订单，可按 user_id 与 status 筛选（REQ-018）。"""
+        conditions: list[object] = []
+        if user_id is not None:
+            conditions.append(Order.user_id == user_id)
+        if status is not None:
+            conditions.append(Order.status == status)
+        return self._list_with_item_counts(conditions, page=page, page_size=page_size)

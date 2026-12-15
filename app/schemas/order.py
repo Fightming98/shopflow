@@ -62,3 +62,32 @@ class OrderListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class OrderStatusUpdateRequest(BaseModel):
+    """API-025 管理员推进订单状态请求；目标状态必须是合法的订单状态枚举。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: OrderStatus
+
+
+class AdminOrderListItem(OrderListItem):
+    """管理员订单列表项（API-024）：在用户列表项基础上附加 user_id。"""
+
+    user_id: int
+
+
+class AdminOrderListResponse(BaseModel):
+    """API-024 全部订单分页列表响应。"""
+
+    items: list[AdminOrderListItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class AdminOrderRead(OrderRead):
+    """管理员订单详情（API-026）：在订单详情基础上附加 user_id。"""
+
+    user_id: int

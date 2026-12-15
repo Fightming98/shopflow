@@ -673,3 +673,95 @@ def test_cancel_order_isolation_and_missing(
 
     anonymous_cancel = client.post(f"/api/v1/orders/{order['id']}/cancel")
     _assert_error(anonymous_cancel, 401, "NOT_AUTHENTICATED")
+
+
+@pytest.mark.api
+def test_order_detail_snapshot_preserved_after_product_soft_delete(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+) -> None:
+    """TEST-024（API-022 部分）：商品软删除后历史订单详情仍显示下单快照。"""
+    product = _create_product(
+        client,
+        admin_token,
+        name="历史快照商品",
+        price_cents=1000,
+        stock=5,
+    )
+    assert _add_to_cart(client, user_token, product["id"], 2).status_code == 201
+    created = _create_order(client, user_token)
+    assert created.status_code == 201
+    order_id = created.json()["id"]
+
+    deleted = client.delete(
+        f"/api/v1/products/{product['id']}",
+        headers=_auth_header(admin_token),
+    )
+    assert deleted.status_code == 204
+
+    # 商品对外不可见，但历史订单详情仍按明细快照返回原名称与价格。
+    _assert_error(
+        client.get(f"/api/v1/products/{product['id']}"),
+        404,
+        "PRODUCT_NOT_FOUND",
+    )
+    detail = client.get(f"/api/v1/orders/{order_id}", headers=_auth_header(user_token))
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["total_amount_cents"] == 2000
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["product_id"] == product["id"]
+    assert item["product_name"] == "历史快照商品"
+    assert item["unit_price_cents"] == 1000
+    assert item["quantity"] == 2
+    assert item["subtotal_cents"] == 2000
+
+    # 订单列表本身也不受商品软删除影响。
+    order_list = client.get("/api/v1/orders", headers=_auth_header(user_token))
+    assert order_list.status_code == 200
+    assert order_list.json()["total"] == 1
+    assert order_list.json()["items"][0]["id"] == order_id
+
+
+@pytest.mark.api
+def test_order_api_amounts_are_integers_and_sum_consistently(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+) -> None:
+    """TEST-025（订单接口部分）：订单小计与总额全程整数分且彼此一致。"""
+    lines = [
+        ("金额商品甲", 19900, 2),
+        ("金额商品乙", 3500, 1),
+        ("金额商品丙", 990, 3),
+    ]
+    for name, price_cents, quantity in lines:
+        product = _create_product(
+            client,
+            admin_token,
+            name=name,
+            price_cents=price_cents,
+            stock=10,
+        )
+        assert _add_to_cart(client, user_token, product["id"], quantity).status_code == 201
+
+    created = _create_order(client, user_token)
+    assert created.status_code == 201, created.text
+    body = created.json()
+
+    total = body["total_amount_cents"]
+    assert type(total) is int
+    assert total == 39800 + 3500 + 2970
+    assert total == 46270
+    assert len(body["items"]) == 3
+    for item in body["items"]:
+        assert type(item["unit_price_cents"]) is int
+        assert type(item["quantity"]) is int
+        assert type(item["subtotal_cents"]) is int
+        assert item["subtotal_cents"] == item["unit_price_cents"] * item["quantity"]
+    assert sum(item["subtotal_cents"] for item in body["items"]) == total
+    # JSON 响应中不应出现浮点金额形式。
+    assert isinstance(total, int)
+    assert '"total_amount_cents":46270' in created.text

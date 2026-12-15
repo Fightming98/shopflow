@@ -17,7 +17,9 @@ from app.core.exceptions import (
 )
 from app.db.session import get_db
 from app.main import app, create_app
+from app.models.product import Product
 from app.models.user import User
+from app.services.order_service import OrderService
 from app.services.product_service import ProductService
 
 
@@ -244,5 +246,166 @@ def test_product_list_500_hides_stack_trace(
 
     _assert_error(response, 500, "INTERNAL_ERROR")
     assert "product-stack-marker-should-not-leak" not in response.text
+    assert "Traceback" not in response.text
+    assert "RuntimeError" not in response.text
+
+
+# ---------------------------------------------------------------------------
+# TEST-059 补齐（第 3 周）：API-020 创建订单相关接口级异常处理。
+# ---------------------------------------------------------------------------
+
+
+def _auth_header(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.api
+def test_order_missing_token_uses_unified_format(client: TestClient) -> None:
+    """API-020 未登录访问返回统一 401 NOT_AUTHENTICATED。"""
+    _assert_error(
+        client.post("/api/v1/orders", json={"shipping_address": "地址"}),
+        401,
+        "NOT_AUTHENTICATED",
+    )
+
+
+@pytest.mark.api
+def test_order_empty_cart_uses_unified_format(
+    client: TestClient,
+    user_token: str,
+) -> None:
+    """API-020 空购物车下单返回统一 409 CART_EMPTY。"""
+    _assert_error(
+        client.post(
+            "/api/v1/orders",
+            headers=_auth_header(user_token),
+            json={"shipping_address": "空购物车地址"},
+        ),
+        409,
+        "CART_EMPTY",
+    )
+
+
+@pytest.mark.api
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"shipping_address": ""},
+        {"shipping_address": "地" * 256},
+    ],
+)
+def test_order_validation_error_uses_unified_format(
+    client: TestClient,
+    user_token: str,
+    payload: dict[str, str],
+) -> None:
+    """API-020 收货地址校验失败返回统一 422 且 details 含 shipping_address 字段。"""
+    error = _assert_error(
+        client.post(
+            "/api/v1/orders",
+            headers=_auth_header(user_token),
+            json=payload,
+        ),
+        422,
+        "VALIDATION_ERROR",
+    )
+    assert isinstance(error["details"], list)
+    assert any(detail["field"] == "shipping_address" for detail in error["details"])
+
+
+@pytest.mark.api
+def test_order_insufficient_stock_uses_unified_format(
+    client: TestClient,
+    user_token: str,
+    make_product: Callable[..., Product],
+) -> None:
+    """API-020 库存不足返回统一 409 STOCK_INSUFFICIENT 与商品库存 details。"""
+    product = make_product(name="异常库存商品", price_cents=1000, stock=1)
+    add = client.post(
+        "/api/v1/cart/items",
+        headers=_auth_header(user_token),
+        json={"product_id": product.id, "quantity": 2},
+    )
+    assert add.status_code == 201
+
+    error = _assert_error(
+        client.post(
+            "/api/v1/orders",
+            headers=_auth_header(user_token),
+            json={"shipping_address": "库存不足地址"},
+        ),
+        409,
+        "STOCK_INSUFFICIENT",
+    )
+    assert error["details"] == [{"product_id": product.id, "requested": 2, "available": 1}]
+
+
+@pytest.mark.api
+def test_order_unavailable_product_uses_unified_format(
+    client: TestClient,
+    user_token: str,
+    admin_token: str,
+    make_product: Callable[..., Product],
+) -> None:
+    """API-020 商品已下架/软删除返回统一 409 PRODUCT_UNAVAILABLE。"""
+    product = make_product(name="异常下架商品", price_cents=1000, stock=5)
+    add = client.post(
+        "/api/v1/cart/items",
+        headers=_auth_header(user_token),
+        json={"product_id": product.id, "quantity": 1},
+    )
+    assert add.status_code == 201
+    delete_response = client.delete(
+        f"/api/v1/products/{product.id}",
+        headers=_auth_header(admin_token),
+    )
+    assert delete_response.status_code == 204
+
+    error = _assert_error(
+        client.post(
+            "/api/v1/orders",
+            headers=_auth_header(user_token),
+            json={"shipping_address": "下架商品地址"},
+        ),
+        409,
+        "PRODUCT_UNAVAILABLE",
+    )
+    assert error["details"] == [{"product_id": product.id}]
+
+
+@pytest.mark.api
+def test_order_500_hides_stack_trace(
+    db_session: Session,
+    user_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """API-020 未预期异常返回 500 INTERNAL_ERROR，不泄露堆栈与内部信息。"""
+
+    def _raise_unexpected(
+        self: OrderService,
+        user_id: int,
+        payload: object,
+    ) -> object:
+        raise RuntimeError("order-stack-marker-should-not-leak")
+
+    monkeypatch.setattr(OrderService, "create_order", _raise_unexpected)
+
+    def override_get_db() -> Any:
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as test_client:
+            response = test_client.post(
+                "/api/v1/orders",
+                headers=_auth_header(user_token),
+                json={"shipping_address": "异常订单地址"},
+            )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    _assert_error(response, 500, "INTERNAL_ERROR")
+    assert "order-stack-marker-should-not-leak" not in response.text
     assert "Traceback" not in response.text
     assert "RuntimeError" not in response.text

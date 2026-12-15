@@ -83,8 +83,7 @@ def test_admin_is_allowed(
 
 
 # ---------------------------------------------------------------------------
-# 接口级 TEST-011：只覆盖当前周已经实现的管理员接口。
-# 第 3 周的 API-024~026 不在此处提前实现或伪造通过。
+# 接口级 TEST-011：覆盖全部已实现的管理员接口（API-006~008、011~014、024~026）。
 # ---------------------------------------------------------------------------
 _ADMIN_ENDPOINT_CASES: dict[str, tuple[str, str, dict[str, Any] | None]] = {
     "api-006": ("POST", "/api/v1/categories", {"name": "权限测试分类"}),
@@ -98,6 +97,9 @@ _ADMIN_ENDPOINT_CASES: dict[str, tuple[str, str, dict[str, Any] | None]] = {
     "api-012": ("PATCH", "/api/v1/products/999999", {"name": "权限测试商品"}),
     "api-013": ("DELETE", "/api/v1/products/999999", None),
     "api-014": ("PATCH", "/api/v1/admin/products/999999/stock", {"delta": 1}),
+    "api-024": ("GET", "/api/v1/admin/orders", None),
+    "api-025": ("PATCH", "/api/v1/admin/orders/999999/status", {"status": "PAID"}),
+    "api-026": ("GET", "/api/v1/admin/orders/999999", None),
 }
 
 
@@ -116,6 +118,61 @@ def _request(
     if payload is not None:
         kwargs["json"] = payload
     return client.request(method, path, **kwargs)
+
+
+def _create_order_for_permission_branch(
+    client: TestClient,
+    admin_headers: dict[str, str],
+) -> int:
+    """为管理员订单接口权限用例通过真实业务接口准备一笔订单。"""
+    category = client.post(
+        "/api/v1/categories",
+        headers=admin_headers,
+        json={"name": "管理员订单权限分类"},
+    )
+    assert category.status_code == 201
+    product = client.post(
+        "/api/v1/products",
+        headers=admin_headers,
+        json={
+            "category_id": category.json()["id"],
+            "name": "管理员订单权限商品",
+            "price_cents": 1000,
+            "stock": 5,
+        },
+    )
+    assert product.status_code == 201
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "admin-permission-buyer@example.com",
+            "password": "Passw0rd123",
+            "nickname": "权限测试买家",
+        },
+    )
+    assert register.status_code == 201
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "admin-permission-buyer@example.com",
+            "password": "Passw0rd123",
+        },
+    )
+    assert login.status_code == 200
+    user_headers = _auth_header(login.json()["access_token"])
+    add = client.post(
+        "/api/v1/cart/items",
+        headers=user_headers,
+        json={"product_id": product.json()["id"], "quantity": 1},
+    )
+    assert add.status_code == 201
+    order = client.post(
+        "/api/v1/orders",
+        headers=user_headers,
+        json={"shipping_address": "管理员权限订单地址"},
+    )
+    assert order.status_code == 201
+    return int(order.json()["id"])
 
 
 @pytest.mark.api
@@ -267,3 +324,24 @@ def test_admin_interface_admin_can_pass_permission_check(
         )
         assert response.status_code == 200
         assert response.json()["stock"] == 7
+    elif endpoint in {"api-024", "api-025", "api-026"}:
+        order_id = _create_order_for_permission_branch(client, headers)
+        if endpoint == "api-024":
+            response = client.get("/api/v1/admin/orders", headers=headers)
+            assert response.status_code == 200
+            assert any(item["id"] == order_id for item in response.json()["items"])
+        elif endpoint == "api-025":
+            response = client.patch(
+                f"/api/v1/admin/orders/{order_id}/status",
+                headers=headers,
+                json={"status": "PAID"},
+            )
+            assert response.status_code == 200
+            assert response.json()["status"] == "PAID"
+        else:
+            response = client.get(
+                f"/api/v1/admin/orders/{order_id}",
+                headers=headers,
+            )
+            assert response.status_code == 200
+            assert response.json()["id"] == order_id
