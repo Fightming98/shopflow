@@ -51,6 +51,14 @@ ShopFlow 是一个轻量级电商后端项目，使用 FastAPI + SQLAlchemy 2.0�
 - **数据隔离**：订单查询/取消在 SQL `WHERE` 中强制带 `user_id`，越权访问统一返回 `404`。
 - **统一错误**：`{"error": {"code": "...", "message": "...", "details": [...]}}`，500 不泄露堆栈。
 
+### Postman 等工具调试提示
+
+- 基础地址：`http://127.0.0.1:8000/api/v1`；受保护接口在 Header 中添加 `Authorization: Bearer <access_token>`。
+- 注册/登录返回 token 后，普通用户与管理员的 token 分别用于对应权限接口；管理员账号通过 `python -m app.scripts.create_admin` 创建，注册接口只会创建普通用户。
+- `GET /api/v1/orders` 始终是「我的订单」，数据范围绑定当前 token 的用户 id；管理员 token 调用它时也只会看到管理员自己的订单（通常为空）。查看全部用户订单必须调用管理员接口 `GET /api/v1/admin/orders`。
+- 管理员查看全部订单列表可带查询参数 `page`、`page_size`、`status`、`user_id`；订单详情使用 `GET /api/v1/admin/orders/{order_id}`，推进状态使用 `PATCH /api/v1/admin/orders/{order_id}/status`，请求体示例：`{"status": "PAID"}`（合法流转见上方订单核心保证与 `docs/API_SPEC.md`）。
+- 创建订单前需先通过 `POST /api/v1/cart/items` 加购；`POST /api/v1/orders` 请求体示例：`{"shipping_address": "上海市浦东新区世纪大道1号"}`。
+
 ### 数据模型（6 张核心表）
 
 | 表 | 说明 |
@@ -85,7 +93,7 @@ shopflow/
 │   ├── repositories/        # 数据访问（user/category/product/cart/order）
 │   ├── services/            # 业务逻辑与事务边界（含 order_service）
 │   ├── realtime/            # 阶段 1 的 OrderEventPublisher NoOp 实现
-│   └── scripts/             # create_admin 等脚本
+│   └── scripts/             # create_admin 管理员创建脚本
 ├── alembic/                 # Alembic 配置与初始迁移
 ├── tests/                   # unit / integration / api / e2e 测试
 ├── docs/                    # 需求、架构、数据库、接口、测试与实施报告
