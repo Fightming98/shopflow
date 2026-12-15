@@ -72,6 +72,24 @@ class EmailAlreadyExistsError(AppError):
     default_message = "该邮箱已注册"
 
 
+class CategoryNotFoundError(AppError):
+    status_code = 404
+    code = "CATEGORY_NOT_FOUND"
+    default_message = "商品分类不存在"
+
+
+class CategoryNameExistsError(AppError):
+    status_code = 409
+    code = "CATEGORY_NAME_EXISTS"
+    default_message = "分类名称已存在"
+
+
+class CategoryHasProductsError(AppError):
+    status_code = 409
+    code = "CATEGORY_HAS_PRODUCTS"
+    default_message = "分类下仍有商品，无法删除"
+
+
 def _error_content(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """组装统一错误响应体；details 仅在存在时输出。"""
     # 所有处理器共用此函数，避免各接口出现字段拼写或层级不一致。

@@ -6,10 +6,12 @@
 """
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin
@@ -78,3 +80,109 @@ def test_admin_is_allowed(
 
     assert response.status_code == 200
     assert response.json() == {"id": admin.id}
+
+
+# ---------------------------------------------------------------------------
+# 接口级 TEST-011：只覆盖当前周已经实现的管理员接口。
+# 第 3 周的 API-024~026 不在此处提前实现或伪造通过。
+# ---------------------------------------------------------------------------
+_ADMIN_ENDPOINT_CASES: dict[str, tuple[str, str, dict[str, Any] | None]] = {
+    "api-006": ("POST", "/api/v1/categories", {"name": "权限测试分类"}),
+    "api-007": ("PUT", "/api/v1/categories/999999", {"name": "权限测试分类"}),
+    "api-008": ("DELETE", "/api/v1/categories/999999", None),
+}
+
+
+def _request(
+    client: TestClient,
+    method: str,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+    payload: dict[str, Any] | None = None,
+) -> Response:
+    # 统一封装请求，便于参数化覆盖不同 HTTP 方法与请求体。
+    kwargs: dict[str, Any] = {}
+    if headers is not None:
+        kwargs["headers"] = headers
+    if payload is not None:
+        kwargs["json"] = payload
+    return client.request(method, path, **kwargs)
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("endpoint", sorted(_ADMIN_ENDPOINT_CASES))
+def test_admin_interface_anonymous_gets_401(
+    client: TestClient,
+    endpoint: str,
+) -> None:
+    """匿名访问管理员接口必须返回统一 401 NOT_AUTHENTICATED。"""
+    method, path, payload = _ADMIN_ENDPOINT_CASES[endpoint]
+    response = _request(client, method, path, payload=payload)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "NOT_AUTHENTICATED"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("endpoint", sorted(_ADMIN_ENDPOINT_CASES))
+def test_admin_interface_regular_user_gets_403(
+    client: TestClient,
+    user_token: str,
+    endpoint: str,
+) -> None:
+    """普通用户访问管理员接口必须返回 403 PERMISSION_DENIED。"""
+    method, path, payload = _ADMIN_ENDPOINT_CASES[endpoint]
+    response = _request(
+        client,
+        method,
+        path,
+        headers=_auth_header(user_token),
+        payload=payload,
+    )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "PERMISSION_DENIED"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("endpoint", sorted(_ADMIN_ENDPOINT_CASES))
+def test_admin_interface_admin_can_pass_permission_check(
+    client: TestClient,
+    admin_token: str,
+    endpoint: str,
+) -> None:
+    """管理员通过权限检查并能正常完成对应写操作。"""
+    headers = _auth_header(admin_token)
+    if endpoint == "api-006":
+        response = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "管理员权限分类"},
+        )
+        assert response.status_code == 201
+    elif endpoint == "api-007":
+        created = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "待更新分类"},
+        )
+        assert created.status_code == 201
+        response = client.put(
+            f"/api/v1/categories/{created.json()['id']}",
+            headers=headers,
+            json={"name": "已更新分类", "description": "描述", "sort_order": 1},
+        )
+        assert response.status_code == 200
+    elif endpoint == "api-008":
+        created = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "待删除分类"},
+        )
+        assert created.status_code == 201
+        response = client.delete(
+            f"/api/v1/categories/{created.json()['id']}",
+            headers=headers,
+        )
+        assert response.status_code == 204
