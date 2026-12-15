@@ -23,6 +23,19 @@ class CartRepository:
         )
         return [(row[0], row[1]) for row in self.db.execute(stmt).all()]
 
+    def list_items_for_order(self, user_id: int) -> list[CartItem]:
+        """按下单要求按 product_id 升序读取当前用户购物车项。
+
+        统一升序处理多个商品可与数据库行锁顺序保持一致，避免并发死锁；
+        这里只取 CartItem，不 JOIN 商品，快照以扣减库存时的 RETURNING 为准。
+        """
+        stmt = (
+            select(CartItem)
+            .where(CartItem.user_id == user_id)
+            .order_by(CartItem.product_id.asc(), CartItem.id.asc())
+        )
+        return list(self.db.scalars(stmt).all())
+
     def get_by_user_product(self, user_id: int, product_id: int) -> CartItem | None:
         """按 (user_id, product_id) 唯一键查询单行。"""
         stmt = select(CartItem).where(

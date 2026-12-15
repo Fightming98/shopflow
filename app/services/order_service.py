@@ -1,0 +1,171 @@
+"""订单业务逻辑：事务边界、库存一致性、状态机与数据隔离在 Service 层统一编排。"""
+
+import logging
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import (
+    CartEmptyError,
+    ProductUnavailableError,
+    StockInsufficientError,
+)
+from app.core.money import multiply_cents, sum_cents
+from app.models.base import utc_now
+from app.models.order import Order, OrderStatus
+from app.repositories.cart_repository import CartRepository
+from app.repositories.order_repository import OrderRepository
+from app.repositories.product_repository import ProductRepository
+from app.schemas.order import OrderCreate
+
+logger = logging.getLogger(__name__)
+
+# 订单号生成与数据库唯一冲突重试的最大尝试次数（ASM-018）。
+MAX_ORDER_NO_ATTEMPTS = 5
+
+
+@dataclass(frozen=True)
+class _OrderLineSnapshot:
+    """下单行快照：来自扣库存 RETURNING 的名称与单价，保证与库存变动同一时刻。"""
+
+    product_id: int
+    product_name: str
+    unit_price_cents: int
+    quantity: int
+    subtotal_cents: int
+
+
+def generate_order_no(now: datetime) -> str:
+    """生成订单号：SF + UTC 时间 YYYYMMDDHHMMSS + 6 位随机数（DATABASE §3.5）。"""
+    utc_time = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    random_suffix = secrets.randbelow(1_000_000)
+    return f"SF{utc_time.strftime('%Y%m%d%H%M%S')}{random_suffix:06d}"
+
+
+class OrderService:
+    """订单创建、查询、取消与管理员状态流转；事务边界在本层。"""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+        self.orders = OrderRepository(db)
+        self.products = ProductRepository(db)
+        self.cart = CartRepository(db)
+
+    def create_order(self, user_id: int, payload: OrderCreate) -> Order:
+        """以当前用户购物车下单；订单号唯一冲突时回滚整笔事务并重试。"""
+        last_conflict: IntegrityError | None = None
+        for attempt in range(1, MAX_ORDER_NO_ATTEMPTS + 1):
+            try:
+                return self._create_order_once(user_id, payload.shipping_address)
+            except IntegrityError as exc:
+                # 事务已在 _create_order_once 中回滚；只有订单号唯一约束冲突才重试整笔下单。
+                self.db.rollback()
+                last_conflict = exc
+                if not self._is_order_no_conflict(exc):
+                    raise
+                logger.warning(
+                    "order number conflict, retrying attempt=%s user_id=%s",
+                    attempt,
+                    user_id,
+                )
+        if last_conflict is not None:
+            raise last_conflict
+        # 循环至少执行一次，正常不会到达；保留显式异常避免返回 None。
+        raise RuntimeError("订单创建失败")
+
+    def _create_order_once(self, user_id: int, shipping_address: str) -> Order:
+        """单次下单事务：扣库存 → 写订单/明细 → 清空购物车，任一步失败整体回滚。"""
+        # 按 product_id 升序读取购物车，固定多商品处理顺序，降低死锁风险。
+        cart_items = self.cart.list_items_for_order(user_id)
+        if not cart_items:
+            raise CartEmptyError()
+
+        now = utc_now()
+        snapshots: list[_OrderLineSnapshot] = []
+        try:
+            for cart_item in cart_items:
+                product_id = cart_item.product_id
+                quantity = cart_item.quantity
+                # 条件 UPDATE ... RETURNING：数据库原子完成“检查上架与库存 + 扣减 + 取快照”。
+                deducted = self.products.deduct_stock(product_id, quantity, now)
+                if deducted is None:
+                    # 任一商品扣减失败：先回滚已扣减的前序商品库存，再判断失败原因。
+                    self.db.rollback()
+                    product = self.products.get_by_id(product_id)
+                    if product is None or not product.is_active:
+                        raise ProductUnavailableError(details=[{"product_id": product_id}])
+                    raise StockInsufficientError(
+                        details=[
+                            {
+                                "product_id": product_id,
+                                "requested": quantity,
+                                "available": product.stock,
+                            }
+                        ]
+                    )
+                product_name, unit_price_cents = deducted
+                snapshots.append(
+                    _OrderLineSnapshot(
+                        product_id=product_id,
+                        product_name=product_name,
+                        unit_price_cents=unit_price_cents,
+                        quantity=quantity,
+                        subtotal_cents=multiply_cents(unit_price_cents, quantity),
+                    )
+                )
+
+            # 金额全程使用整数分工具计算，总额严格等于各明细小计之和（BR-001）。
+            total_amount_cents = sum_cents(snapshot.subtotal_cents for snapshot in snapshots)
+            order_no = self._generate_unique_order_no(now)
+            order = self.orders.add(
+                order_no=order_no,
+                user_id=user_id,
+                status=OrderStatus.PENDING.value,
+                total_amount_cents=total_amount_cents,
+                shipping_address=shipping_address,
+            )
+            order_id = order.id
+            for snapshot in snapshots:
+                self.orders.add_item(
+                    order_id=order_id,
+                    product_id=snapshot.product_id,
+                    product_name_snapshot=snapshot.product_name,
+                    unit_price_cents_snapshot=snapshot.unit_price_cents,
+                    quantity=snapshot.quantity,
+                    subtotal_cents=snapshot.subtotal_cents,
+                )
+            # 购物车清理与库存扣减、订单写入处于同一事务，失败时一并回滚。
+            self.cart.delete_all_for_user(user_id)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+        logger.info(
+            "order created order_id=%s order_no=%s user_id=%s total_amount_cents=%s",
+            order_id,
+            order_no,
+            user_id,
+            total_amount_cents,
+        )
+        created = self.orders.get_by_id(order_id)
+        if created is None:
+            raise RuntimeError("订单创建后读取失败")
+        return created
+
+    def _generate_unique_order_no(self, now: datetime) -> str:
+        """生成候选订单号并预先避让已存在的编号，唯一性最终仍由数据库约束兜底。"""
+        for _ in range(MAX_ORDER_NO_ATTEMPTS):
+            candidate = generate_order_no(now)
+            if not self.orders.order_no_exists(candidate):
+                return candidate
+        raise RuntimeError("无法生成唯一订单编号")
+
+    @staticmethod
+    def _is_order_no_conflict(exc: IntegrityError) -> bool:
+        """判断 IntegrityError 是否由 orders.order_no 唯一约束冲突导致。"""
+        original_message = str(getattr(exc, "orig", exc))
+        return "orders.order_no" in original_message

@@ -124,6 +124,45 @@ class ProductRepository:
         self.db.flush()
         return product
 
+    def deduct_stock(
+        self,
+        product_id: int,
+        quantity: int,
+        now: datetime,
+    ) -> tuple[str, int] | None:
+        """下单条件扣减库存，成功返回更新瞬间的 (名称, 单价分)，失败返回 None。
+
+        WHERE 同时校验商品上架且库存充足，判断与扣减由数据库原子完成，
+        防止并发「先读后写」造成超卖（REQ-014）；RETURNING 取到的名称
+        与单价即数据库实际扣减瞬间的值，避免读价与扣库存之间被改价。
+        """
+        stmt = (
+            update(Product)
+            .where(
+                Product.id == product_id,
+                Product.is_active.is_(True),
+                Product.stock >= quantity,
+            )
+            .values(stock=Product.stock - quantity, updated_at=now)
+            .returning(Product.name, Product.price_cents)
+            .execution_options(synchronize_session=False)
+        )
+        row = self.db.execute(stmt).first()
+        if row is None:
+            return None
+        return str(row[0]), int(row[1])
+
+    def restore_stock(self, product_id: int, quantity: int, now: datetime) -> int:
+        """取消订单时恢复库存，返回受影响行数；不检查 is_active（下架商品也要还库存）。"""
+        stmt = (
+            update(Product)
+            .where(Product.id == product_id)
+            .values(stock=Product.stock + quantity, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        result = self.db.execute(stmt)
+        return int(result.rowcount or 0)
+
     def adjust_stock(self, product_id: int, delta: int, now: datetime) -> int:
         """条件更新库存，返回受影响行数（DATABASE §5.5）。
 

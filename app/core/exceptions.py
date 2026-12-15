@@ -122,6 +122,24 @@ class CartItemNotFoundError(AppError):
     default_message = "购物车商品不存在"
 
 
+class CartEmptyError(AppError):
+    status_code = 409
+    code = "CART_EMPTY"
+    default_message = "购物车为空，无法创建订单"
+
+
+class OrderNotFoundError(AppError):
+    status_code = 404
+    code = "ORDER_NOT_FOUND"
+    default_message = "订单不存在"
+
+
+class InvalidOrderStatusError(AppError):
+    status_code = 409
+    code = "INVALID_ORDER_STATUS"
+    default_message = "当前订单状态不允许该操作"
+
+
 def _error_content(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """组装统一错误响应体；details 仅在存在时输出。"""
     # 所有处理器共用此函数，避免各接口出现字段拼写或层级不一致。
