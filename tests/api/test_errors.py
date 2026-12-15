@@ -8,14 +8,17 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
     EmailAlreadyExistsError,
     NotAuthenticatedError,
     PermissionDeniedError,
 )
-from app.main import create_app
+from app.db.session import get_db
+from app.main import app, create_app
 from app.models.user import User
+from app.services.product_service import ProductService
 
 
 class _QuantityPayload(BaseModel):
@@ -161,3 +164,85 @@ def test_disabled_account_uses_unified_format(
         403,
         "ACCOUNT_DISABLED",
     )
+
+
+# ---------------------------------------------------------------------------
+# TEST-059 补齐（第 2 周）：API-009 商品查询相关接口级异常处理。
+# API-020 创建订单相关用例属第 3 周，暂缓。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.api
+def test_product_list_invalid_pagination_uses_unified_format(client: TestClient) -> None:
+    """API-009 分页参数错误返回 422 统一格式并包含字段级 details。"""
+    error = _assert_error(
+        client.get("/api/v1/products", params={"page": 0}),
+        422,
+        "VALIDATION_ERROR",
+    )
+    assert isinstance(error["details"], list)
+    assert any(item["field"] == "page" for item in error["details"])
+    assert all(isinstance(item["message"], str) for item in error["details"])
+
+
+@pytest.mark.api
+def test_product_list_invalid_sort_uses_unified_format(client: TestClient) -> None:
+    """API-009 非法排序值返回 422 统一格式。"""
+    error = _assert_error(
+        client.get("/api/v1/products", params={"sort": "bad_sort"}),
+        422,
+        "VALIDATION_ERROR",
+    )
+    assert isinstance(error["details"], list)
+    assert any(item["field"] == "sort" for item in error["details"])
+
+
+@pytest.mark.api
+def test_product_list_keyword_too_long_uses_unified_format(client: TestClient) -> None:
+    """API-009 关键字超过 50 字符返回 422 统一格式。"""
+    error = _assert_error(
+        client.get("/api/v1/products", params={"keyword": "字" * 51}),
+        422,
+        "VALIDATION_ERROR",
+    )
+    assert isinstance(error["details"], list)
+    assert any(item["field"] == "keyword" for item in error["details"])
+
+
+@pytest.mark.api
+def test_product_not_found_uses_unified_format(client: TestClient) -> None:
+    """商品查询相关业务异常映射为规范的 404 PRODUCT_NOT_FOUND。"""
+    _assert_error(
+        client.get("/api/v1/products/999999"),
+        404,
+        "PRODUCT_NOT_FOUND",
+    )
+
+
+@pytest.mark.api
+def test_product_list_500_hides_stack_trace(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """API-009 未预期异常返回 500 INTERNAL_ERROR，响应不泄露堆栈与内部信息。"""
+
+    def _raise_unexpected(self: ProductService, **_kwargs: object) -> object:
+        raise RuntimeError("product-stack-marker-should-not-leak")
+
+    monkeypatch.setattr(ProductService, "list_products", _raise_unexpected)
+
+    def override_get_db() -> Any:
+        yield db_session
+
+    # 需要 raise_server_exceptions=False 才能拿到全局处理器生成的 500 响应体。
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app, raise_server_exceptions=False) as test_client:
+            response = test_client.get("/api/v1/products")
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    _assert_error(response, 500, "INTERNAL_ERROR")
+    assert "product-stack-marker-should-not-leak" not in response.text
+    assert "Traceback" not in response.text
+    assert "RuntimeError" not in response.text

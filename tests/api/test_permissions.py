@@ -90,6 +90,13 @@ _ADMIN_ENDPOINT_CASES: dict[str, tuple[str, str, dict[str, Any] | None]] = {
     "api-006": ("POST", "/api/v1/categories", {"name": "权限测试分类"}),
     "api-007": ("PUT", "/api/v1/categories/999999", {"name": "权限测试分类"}),
     "api-008": ("DELETE", "/api/v1/categories/999999", None),
+    "api-011": (
+        "POST",
+        "/api/v1/products",
+        {"category_id": 1, "name": "权限测试商品", "price_cents": 100},
+    ),
+    "api-012": ("PATCH", "/api/v1/products/999999", {"name": "权限测试商品"}),
+    "api-013": ("DELETE", "/api/v1/products/999999", None),
 }
 
 
@@ -186,3 +193,51 @@ def test_admin_interface_admin_can_pass_permission_check(
             headers=headers,
         )
         assert response.status_code == 204
+    elif endpoint == "api-011":
+        category = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "商品权限分类"},
+        )
+        assert category.status_code == 201
+        response = client.post(
+            "/api/v1/products",
+            headers=headers,
+            json={
+                "category_id": category.json()["id"],
+                "name": "管理员创建商品",
+                "price_cents": 1000,
+            },
+        )
+        assert response.status_code == 201
+    elif endpoint in {"api-012", "api-013"}:
+        category = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "商品管理权限分类"},
+        )
+        assert category.status_code == 201
+        product = client.post(
+            "/api/v1/products",
+            headers=headers,
+            json={
+                "category_id": category.json()["id"],
+                "name": "待管理商品",
+                "price_cents": 1000,
+            },
+        )
+        assert product.status_code == 201
+        product_id = product.json()["id"]
+        if endpoint == "api-012":
+            response = client.patch(
+                f"/api/v1/products/{product_id}",
+                headers=headers,
+                json={"name": "已更新商品"},
+            )
+            assert response.status_code == 200
+        else:
+            response = client.delete(
+                f"/api/v1/products/{product_id}",
+                headers=headers,
+            )
+            assert response.status_code == 204

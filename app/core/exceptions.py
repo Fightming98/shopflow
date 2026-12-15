@@ -90,6 +90,20 @@ class CategoryHasProductsError(AppError):
     default_message = "分类下仍有商品，无法删除"
 
 
+class ProductNotFoundError(AppError):
+    status_code = 404
+    code = "PRODUCT_NOT_FOUND"
+    default_message = "商品不存在"
+
+
+class ValidationFailedError(AppError):
+    """Service 层业务校验失败；结构与请求校验错误一致（422 VALIDATION_ERROR）。"""
+
+    status_code = 422
+    code = "VALIDATION_ERROR"
+    default_message = "请求参数校验失败"
+
+
 def _error_content(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """组装统一错误响应体；details 仅在存在时输出。"""
     # 所有处理器共用此函数，避免各接口出现字段拼写或层级不一致。
