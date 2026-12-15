@@ -1,0 +1,23 @@
+# ShopFlow 运行依赖（仅记录直接依赖，版本固定；间接依赖由 pip 自动解析）
+# 安装：python -m pip install -r requirements.txt
+# 检查：python -m pip check
+
+# ===== 第一阶段：基础 MVP（默认启用）=====
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pydantic==2.10.3
+pydantic-settings==2.6.1
+email-validator==2.2.0
+SQLAlchemy==2.0.36
+alembic==1.14.0
+PyJWT==2.10.1
+pwdlib[argon2]==0.2.1
+
+# ===== 第二阶段：异步升级（进入第 4 周时取消注释）=====
+# SQLAlchemy[asyncio]==2.0.36
+# asyncpg==0.30.0
+
+# ===== 第三阶段：Redis 缓存（进入第 5 周时取消注释）=====
+# redis==5.2.1
+
+# （第四阶段的 WebSocket 与 Redis Pub/Sub 无需新增依赖：uvicorn[standard] 已含 websockets，redis-py 已含 Pub/Sub）
