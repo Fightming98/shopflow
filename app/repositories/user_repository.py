@@ -27,7 +27,6 @@ class UserRepository:
         nickname: str,
         role: str = UserRole.USER.value,
     ) -> User:
-        
         user = User(
             email=email,
             password_hash=password_hash,

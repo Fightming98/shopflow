@@ -56,7 +56,8 @@ class RequestLoggingMiddleware:
             await send(message)
 
         try:
-            # 将请求转发给下一个中间件或最终的路由处理器，但把发送通道替换成了我们自定义的 send_wrapper
+            # 将请求转发给下一个中间件或最终的路由处理器，
+            # 但把发送通道替换成自定义的 send_wrapper，以便读取最终响应状态码。
             await self.app(scope, receive, send_wrapper)
         except Exception:
             # 堆栈由全局异常处理器记录；这里只记录失败请求的元信息。

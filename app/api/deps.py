@@ -22,7 +22,6 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    
     """解析 Bearer token 并返回数据库中的当前用户。"""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise NotAuthenticatedError()

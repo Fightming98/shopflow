@@ -60,7 +60,7 @@ class AuthService:
 
     def login(self, payload: LoginRequest) -> tuple[str, int]:
         user = self.users.get_by_email(payload.email.lower())
-        
+
         # 用户不存在时仍校验一个假哈希，使两种失败路径的耗时尽量一致，降低账号枚举风险。
         stored_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
         password_matches = verify_password(payload.password, stored_hash)
