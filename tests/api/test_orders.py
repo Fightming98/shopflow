@@ -11,6 +11,10 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.order import Order, OrderStatus
 
 ORDER_NO_PATTERN = re.compile(r"^SF\d{20}$")
 ORDER_DETAIL_KEYS = {
@@ -257,3 +261,281 @@ def test_create_order_invalid_payload_returns_422(
 
     error = _assert_error(response, 422, "VALIDATION_ERROR")
     assert isinstance(error["details"], list)
+
+
+ORDER_LIST_ITEM_KEYS = {
+    "id",
+    "order_no",
+    "status",
+    "total_amount_cents",
+    "item_count",
+    "created_at",
+}
+
+
+@pytest.mark.api
+def test_list_my_orders_only_own_orders_with_filter_and_pagination(
+    client: TestClient,
+    admin_token: str,
+    db_session: Session,
+) -> None:
+    """TEST-045：订单列表仅含本人订单，支持状态过滤、分页与稳定排序。"""
+    user_a_id, token_a = _register_and_login(client, email="list-a@example.com")
+    _user_b_id, token_b = _register_and_login(client, email="list-b@example.com")
+    product_one = _create_product(
+        client,
+        admin_token,
+        name="列表商品一",
+        price_cents=1000,
+        stock=20,
+    )
+    product_two = _create_product(
+        client,
+        admin_token,
+        name="列表商品二",
+        price_cents=2000,
+        stock=20,
+    )
+
+    # 用户 A 创建 3 个订单：第 2 单含两个明细行。
+    assert _add_to_cart(client, token_a, product_one["id"], 1).status_code == 201
+    order_1_id = _create_order(client, token_a).json()["id"]
+
+    assert _add_to_cart(client, token_a, product_one["id"], 2).status_code == 201
+    assert _add_to_cart(client, token_a, product_two["id"], 1).status_code == 201
+    order_2 = _create_order(client, token_a).json()
+    assert order_2["total_amount_cents"] == 4000
+    assert len(order_2["items"]) == 2
+
+    assert _add_to_cart(client, token_a, product_two["id"], 1).status_code == 201
+    order_3_id = _create_order(client, token_a).json()["id"]
+
+    # 用户 B 创建订单，用于验证数据隔离。
+    assert _add_to_cart(client, token_b, product_one["id"], 1).status_code == 201
+    order_b = _create_order(client, token_b).json()
+
+    # 把 A 的第 1 单改为 PAID（管理员状态接口在 TASK-304 覆盖，这里直接准备筛选数据）。
+    stored_order = db_session.get(Order, order_1_id)
+    assert stored_order is not None
+    stored_order.status = OrderStatus.PAID.value
+    db_session.commit()
+    db_session.expire_all()
+
+    first_page = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(token_a),
+        params={"page": 1, "page_size": 2},
+    )
+    assert first_page.status_code == 200, first_page.text
+    body = first_page.json()
+    assert body["total"] == 3
+    assert body["page"] == 1
+    assert body["page_size"] == 2
+    assert len(body["items"]) == 2
+    for item in body["items"]:
+        assert set(item) == ORDER_LIST_ITEM_KEYS
+        assert type(item["total_amount_cents"]) is int
+        assert type(item["item_count"]) is int
+        assert ORDER_NO_PATTERN.match(item["order_no"])
+
+    expected_orders = list(
+        db_session.scalars(
+            select(Order)
+            .where(Order.user_id == user_a_id)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+        ).all()
+    )
+    expected_ids = [order.id for order in expected_orders]
+    assert [item["id"] for item in body["items"]] == expected_ids[:2]
+
+    second_page = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(token_a),
+        params={"page": 2, "page_size": 2},
+    )
+    assert second_page.status_code == 200
+    assert second_page.json()["total"] == 3
+    assert [item["id"] for item in second_page.json()["items"]] == expected_ids[2:]
+
+    # 明细行数 item_count 与实际明细数量一致。
+    all_items = {
+        item["id"]: item for page in (body["items"], second_page.json()["items"]) for item in page
+    }
+    assert all_items[order_2["id"]]["item_count"] == 2
+    assert all_items[order_3_id]["item_count"] == 1
+
+    # 状态筛选只返回匹配订单。
+    paid = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(token_a),
+        params={"status": "PAID"},
+    )
+    assert paid.status_code == 200
+    assert paid.json()["total"] == 1
+    assert [item["id"] for item in paid.json()["items"]] == [order_1_id]
+    assert paid.json()["items"][0]["status"] == "PAID"
+
+    pending = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(token_a),
+        params={"status": "PENDING"},
+    )
+    assert pending.json()["total"] == 2
+    cancelled = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(token_a),
+        params={"status": "CANCELLED"},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"items": [], "total": 0, "page": 1, "page_size": 20}
+
+    # 用户 B 只能看到自己的订单，看不到 A 的任何订单。
+    other_list = client.get("/api/v1/orders", headers=_auth_header(token_b))
+    assert other_list.status_code == 200
+    assert other_list.json()["total"] == 1
+    assert [item["id"] for item in other_list.json()["items"]] == [order_b["id"]]
+    assert order_1_id not in [item["id"] for item in other_list.json()["items"]]
+
+
+@pytest.mark.api
+def test_list_my_orders_rejects_invalid_status_and_pagination(
+    client: TestClient,
+    user_token: str,
+) -> None:
+    """订单列表非法状态/分页参数返回 422 VALIDATION_ERROR。"""
+    bad_status = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(user_token),
+        params={"status": "UNKNOWN"},
+    )
+    _assert_error(bad_status, 422, "VALIDATION_ERROR")
+
+    bad_page = client.get(
+        "/api/v1/orders",
+        headers=_auth_header(user_token),
+        params={"page": 0},
+    )
+    _assert_error(bad_page, 422, "VALIDATION_ERROR")
+
+
+@pytest.mark.api
+def test_get_order_detail_contains_snapshot_items(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+) -> None:
+    """TEST-046：订单详情包含明细快照，金额与时间格式符合契约。"""
+    product_one = _create_product(
+        client,
+        admin_token,
+        name="快照商品甲",
+        price_cents=1234,
+        stock=5,
+    )
+    product_two = _create_product(
+        client,
+        admin_token,
+        name="快照商品乙",
+        price_cents=2500,
+        stock=5,
+    )
+    assert _add_to_cart(client, user_token, product_one["id"], 2).status_code == 201
+    assert _add_to_cart(client, user_token, product_two["id"], 3).status_code == 201
+    created = _create_order(client, user_token, shipping_address="订单详情地址")
+    assert created.status_code == 201
+    order_id = created.json()["id"]
+
+    detail = client.get(f"/api/v1/orders/{order_id}", headers=_auth_header(user_token))
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert set(body) == ORDER_DETAIL_KEYS
+    assert body["status"] == "PENDING"
+    assert body["shipping_address"] == "订单详情地址"
+    assert body["total_amount_cents"] == 1234 * 2 + 2500 * 3
+    assert type(body["total_amount_cents"]) is int
+    assert body["created_at"].endswith("Z")
+    assert body["updated_at"].endswith("Z")
+    assert body["cancelled_at"] is None
+    assert len(body["items"]) == 2
+    first_item, second_item = body["items"]
+    assert set(first_item) == ORDER_ITEM_KEYS
+    assert set(second_item) == ORDER_ITEM_KEYS
+    assert first_item["product_id"] == product_one["id"]
+    assert first_item["product_name"] == "快照商品甲"
+    assert first_item["unit_price_cents"] == 1234
+    assert first_item["quantity"] == 2
+    assert first_item["subtotal_cents"] == 2468
+    assert second_item["product_id"] == product_two["id"]
+    assert second_item["product_name"] == "快照商品乙"
+    assert second_item["unit_price_cents"] == 2500
+    assert second_item["quantity"] == 3
+    assert second_item["subtotal_cents"] == 7500
+    assert sum(item["subtotal_cents"] for item in body["items"]) == body["total_amount_cents"]
+
+
+@pytest.mark.api
+def test_get_order_detail_other_user_and_missing_returns_404(
+    client: TestClient,
+    admin_token: str,
+) -> None:
+    """TEST-047（详情部分）：他人订单、不存在的订单均返回 404 ORDER_NOT_FOUND。"""
+    _user_a_id, token_a = _register_and_login(client, email="detail-a@example.com")
+    _user_b_id, token_b = _register_and_login(client, email="detail-b@example.com")
+    product = _create_product(client, admin_token, name="隔离详情商品", price_cents=800, stock=5)
+    assert _add_to_cart(client, token_a, product["id"], 1).status_code == 201
+    order = _create_order(client, token_a).json()
+
+    other_user_detail = client.get(
+        f"/api/v1/orders/{order['id']}",
+        headers=_auth_header(token_b),
+    )
+    _assert_error(other_user_detail, 404, "ORDER_NOT_FOUND")
+
+    missing_detail = client.get(
+        "/api/v1/orders/999999",
+        headers=_auth_header(token_a),
+    )
+    _assert_error(missing_detail, 404, "ORDER_NOT_FOUND")
+
+    anonymous = client.get(f"/api/v1/orders/{order['id']}")
+    _assert_error(anonymous, 401, "NOT_AUTHENTICATED")
+
+    anonymous_list = client.get("/api/v1/orders")
+    _assert_error(anonymous_list, 401, "NOT_AUTHENTICATED")
+
+
+@pytest.mark.api
+def test_order_detail_snapshot_keeps_original_name_and_price_after_change(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+) -> None:
+    """TEST-042：下单后管理员改商品名称/价格，订单详情仍返回下单时快照。"""
+    product = _create_product(
+        client,
+        admin_token,
+        name="原名商品",
+        price_cents=1000,
+        stock=5,
+    )
+    assert _add_to_cart(client, user_token, product["id"], 2).status_code == 201
+    created = _create_order(client, user_token)
+    assert created.status_code == 201
+    order_id = created.json()["id"]
+
+    updated = client.patch(
+        f"/api/v1/products/{product['id']}",
+        headers=_auth_header(admin_token),
+        json={"name": "改名后的商品", "price_cents": 9999},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "改名后的商品"
+    assert updated.json()["price_cents"] == 9999
+
+    detail = client.get(f"/api/v1/orders/{order_id}", headers=_auth_header(user_token))
+    assert detail.status_code == 200
+    item = detail.json()["items"][0]
+    assert item["product_name"] == "原名商品"
+    assert item["unit_price_cents"] == 1000
+    assert item["subtotal_cents"] == 2000
+    assert detail.json()["total_amount_cents"] == 2000

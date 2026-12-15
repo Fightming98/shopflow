@@ -42,3 +42,23 @@ class OrderRead(BaseModel):
     created_at: UtcDateTime
     updated_at: UtcDateTime
     cancelled_at: UtcDateTime | None
+
+
+class OrderListItem(BaseModel):
+    """订单列表项（API-021）：不含明细，仅返回 item_count。"""
+
+    id: int
+    order_no: str
+    status: OrderStatus
+    total_amount_cents: int
+    item_count: int
+    created_at: UtcDateTime
+
+
+class OrderListResponse(BaseModel):
+    """API-021 我的订单分页列表响应。"""
+
+    items: list[OrderListItem]
+    total: int
+    page: int
+    page_size: int

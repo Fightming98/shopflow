@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
     CartEmptyError,
+    OrderNotFoundError,
     ProductUnavailableError,
     StockInsufficientError,
 )
@@ -75,6 +76,30 @@ class OrderService:
             raise last_conflict
         # 循环至少执行一次，正常不会到达；保留显式异常避免返回 None。
         raise RuntimeError("订单创建失败")
+
+    def list_user_orders(
+        self,
+        user_id: int,
+        *,
+        page: int,
+        page_size: int,
+        status: OrderStatus | None = None,
+    ) -> tuple[list[tuple[Order, int]], int]:
+        """分页查询当前用户订单，可按状态筛选；数据范围强制限定 user_id。"""
+        status_value = status.value if status is not None else None
+        return self.orders.list_for_user(
+            user_id=user_id,
+            status=status_value,
+            page=page,
+            page_size=page_size,
+        )
+
+    def get_order(self, user_id: int, order_id: int) -> Order:
+        """查询当前用户订单详情（含快照明细）；不存在或不属于本人统一 404。"""
+        order = self.orders.get_for_user(order_id, user_id)
+        if order is None:
+            raise OrderNotFoundError()
+        return order
 
     def _create_order_once(self, user_id: int, shipping_address: str) -> Order:
         """单次下单事务：扣库存 → 写订单/明细 → 清空购物车，任一步失败整体回滚。"""
