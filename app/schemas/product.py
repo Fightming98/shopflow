@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common import UtcDateTime
 
@@ -45,6 +45,23 @@ class ProductUpdate(BaseModel):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"{field_name} 不能为 null")
         return self
+
+
+class StockAdjustRequest(BaseModel):
+    """API-014 库存调整请求：delta 必须是非 0 整数，reason 仅用于日志。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    delta: int = Field(strict=True)
+    reason: str | None = Field(default=None, max_length=100)
+
+    @field_validator("delta")
+    @classmethod
+    def validate_delta_non_zero(cls, value: int) -> int:
+        # 库存调整必须有实际增量，0 或浮点/布尔值都按 422 拒绝。
+        if value == 0:
+            raise ValueError("delta 不能为 0")
+        return value
 
 
 class ProductRead(BaseModel):

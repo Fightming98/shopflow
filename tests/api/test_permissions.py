@@ -97,6 +97,7 @@ _ADMIN_ENDPOINT_CASES: dict[str, tuple[str, str, dict[str, Any] | None]] = {
     ),
     "api-012": ("PATCH", "/api/v1/products/999999", {"name": "权限测试商品"}),
     "api-013": ("DELETE", "/api/v1/products/999999", None),
+    "api-014": ("PATCH", "/api/v1/admin/products/999999/stock", {"delta": 1}),
 }
 
 
@@ -241,3 +242,28 @@ def test_admin_interface_admin_can_pass_permission_check(
                 headers=headers,
             )
             assert response.status_code == 204
+    elif endpoint == "api-014":
+        category = client.post(
+            "/api/v1/categories",
+            headers=headers,
+            json={"name": "库存权限分类"},
+        )
+        assert category.status_code == 201
+        product = client.post(
+            "/api/v1/products",
+            headers=headers,
+            json={
+                "category_id": category.json()["id"],
+                "name": "库存权限商品",
+                "price_cents": 1000,
+                "stock": 5,
+            },
+        )
+        assert product.status_code == 201
+        response = client.patch(
+            f"/api/v1/admin/products/{product.json()['id']}/stock",
+            headers=headers,
+            json={"delta": 2},
+        )
+        assert response.status_code == 200
+        assert response.json()["stock"] == 7

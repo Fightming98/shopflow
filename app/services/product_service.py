@@ -8,12 +8,14 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import (
     CategoryNotFoundError,
     ProductNotFoundError,
+    StockInsufficientError,
     ValidationFailedError,
 )
+from app.models.base import utc_now
 from app.models.product import Product
 from app.repositories.category_repository import CategoryRepository
 from app.repositories.product_repository import ProductRepository
-from app.schemas.product import ProductCreate, ProductUpdate
+from app.schemas.product import ProductCreate, ProductUpdate, StockAdjustRequest
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,41 @@ class ProductService:
         self.products.soft_delete(product)
         self.db.commit()
         logger.info("product soft deleted product_id=%s", product_id)
+
+    def adjust_stock(
+        self,
+        product_id: int,
+        payload: StockAdjustRequest,
+        *,
+        admin_id: int,
+    ) -> Product:
+        """管理员按 delta 调整库存；条件更新保证库存永不为负（REQ-009）。"""
+        affected = self.products.adjust_stock(product_id, payload.delta, utc_now())
+        if affected == 0:
+            # 影响 0 行时回滚并查库区分原因：
+            # 商品不存在或已软删除 -> 404；否则是调整后库存为负 -> 409。
+            self.db.rollback()
+            product = self.products.get_by_id(product_id)
+            if product is None or not product.is_active:
+                raise ProductNotFoundError()
+            raise StockInsufficientError()
+
+        # 条件更新已成功；清空身份映射后读取最新库存返回，避免返回旧对象。
+        self.db.expire_all()
+        product = self.products.get_by_id(product_id)
+        if product is None:
+            self.db.rollback()
+            raise ProductNotFoundError()
+        self.db.commit()
+        # reason 仅写入日志，不持久化（API_SPEC API-014）。
+        logger.info(
+            "inventory adjusted product_id=%s delta=%s reason=%s admin_id=%s",
+            product_id,
+            payload.delta,
+            payload.reason,
+            admin_id,
+        )
+        return product
 
     def _get_active_or_raise(self, product_id: int) -> Product:
         product = self.products.get_active_by_id(product_id)

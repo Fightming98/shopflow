@@ -1,8 +1,9 @@
 """商品数据访问。"""
 
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.product import Product
@@ -122,3 +123,24 @@ class ProductRepository:
         product.is_active = False
         self.db.flush()
         return product
+
+    def adjust_stock(self, product_id: int, delta: int, now: datetime) -> int:
+        """条件更新库存，返回受影响行数（DATABASE §5.5）。
+
+        把「库存不得为负」和「修改库存」放在同一条原子 UPDATE 中，
+        避免先读后写在并发下丢失更新或产生负库存；
+        is_active=true 条件同时阻止对已软删除商品调整库存。
+        """
+        stmt = (
+            update(Product)
+            .where(
+                Product.id == product_id,
+                Product.is_active.is_(True),
+                Product.stock + delta >= 0,
+            )
+            .values(stock=Product.stock + delta, updated_at=now)
+            # 条件更新直接作用于数据库，不同步会话中可能存在的旧对象。
+            .execution_options(synchronize_session=False)
+        )
+        result = self.db.execute(stmt)
+        return int(result.rowcount or 0)

@@ -104,6 +104,12 @@ class ValidationFailedError(AppError):
     default_message = "请求参数校验失败"
 
 
+class StockInsufficientError(AppError):
+    status_code = 409
+    code = "STOCK_INSUFFICIENT"
+    default_message = "商品库存不足"
+
+
 def _error_content(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """组装统一错误响应体；details 仅在存在时输出。"""
     # 所有处理器共用此函数，避免各接口出现字段拼写或层级不一致。
