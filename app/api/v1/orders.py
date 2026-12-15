@@ -68,3 +68,14 @@ def get_order(
     """只能查看自己的订单；他人订单按不存在返回 404（SEC-007）。"""
     order = OrderService(db).get_order(current_user.id, order_id)
     return OrderRead.model_validate(order)
+
+
+@router.post("/{order_id}/cancel", response_model=OrderRead, summary="取消订单")
+def cancel_order(
+    order_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> OrderRead:
+    """仅 PENDING 订单可取消；成功后恢复库存，重复取消返回 409。"""
+    order = OrderService(db).cancel_order(current_user.id, order_id)
+    return OrderRead.model_validate(order)

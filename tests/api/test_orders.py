@@ -539,3 +539,137 @@ def test_order_detail_snapshot_keeps_original_name_and_price_after_change(
     assert item["unit_price_cents"] == 1000
     assert item["subtotal_cents"] == 2000
     assert detail.json()["total_amount_cents"] == 2000
+
+
+@pytest.mark.api
+def test_cancel_pending_order_restores_stock(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+) -> None:
+    """TEST-048：取消 PENDING 订单成功，状态变为 CANCELLED 且按明细恢复库存。"""
+    product_one = _create_product(
+        client,
+        admin_token,
+        name="取消商品甲",
+        price_cents=1000,
+        stock=5,
+    )
+    product_two = _create_product(
+        client,
+        admin_token,
+        name="取消商品乙",
+        price_cents=500,
+        stock=10,
+    )
+    assert _add_to_cart(client, user_token, product_one["id"], 2).status_code == 201
+    assert _add_to_cart(client, user_token, product_two["id"], 3).status_code == 201
+    created = _create_order(client, user_token)
+    assert created.status_code == 201
+    order_id = created.json()["id"]
+    assert client.get(f"/api/v1/products/{product_one['id']}").json()["stock"] == 3
+    assert client.get(f"/api/v1/products/{product_two['id']}").json()["stock"] == 7
+
+    cancel = client.post(
+        f"/api/v1/orders/{order_id}/cancel",
+        headers=_auth_header(user_token),
+    )
+    assert cancel.status_code == 200, cancel.text
+    body = cancel.json()
+    assert set(body) == ORDER_DETAIL_KEYS
+    assert body["id"] == order_id
+    assert body["status"] == "CANCELLED"
+    assert body["cancelled_at"] is not None
+    assert body["cancelled_at"].endswith("Z")
+    assert body["total_amount_cents"] == 3500
+    assert len(body["items"]) == 2
+
+    # 库存按明细购买数量恢复，商品甲乙分别 +2、+3。
+    assert client.get(f"/api/v1/products/{product_one['id']}").json()["stock"] == 5
+    assert client.get(f"/api/v1/products/{product_two['id']}").json()["stock"] == 10
+    detail = client.get(f"/api/v1/orders/{order_id}", headers=_auth_header(user_token))
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "CANCELLED"
+    assert detail.json()["cancelled_at"] == body["cancelled_at"]
+
+    # 重复取消返回 409，库存不得再次增加。
+    repeated = client.post(
+        f"/api/v1/orders/{order_id}/cancel",
+        headers=_auth_header(user_token),
+    )
+    _assert_error(repeated, 409, "INVALID_ORDER_STATUS")
+    assert client.get(f"/api/v1/products/{product_one['id']}").json()["stock"] == 5
+    assert client.get(f"/api/v1/products/{product_two['id']}").json()["stock"] == 10
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("order_status", ["PAID", "SHIPPED", "COMPLETED"])
+def test_cancel_non_pending_order_returns_409(
+    client: TestClient,
+    admin_token: str,
+    user_token: str,
+    db_session: Session,
+    order_status: str,
+) -> None:
+    """TEST-050：PAID/SHIPPED/COMPLETED 订单用户不可取消（409），状态与库存不变。"""
+    product = _create_product(
+        client,
+        admin_token,
+        name=f"{order_status}订单商品",
+        price_cents=1000,
+        stock=5,
+    )
+    assert _add_to_cart(client, user_token, product["id"], 2).status_code == 201
+    order_id = _create_order(client, user_token).json()["id"]
+    stored_order = db_session.get(Order, order_id)
+    assert stored_order is not None
+    stored_order.status = order_status
+    db_session.commit()
+    db_session.expire_all()
+
+    cancel = client.post(
+        f"/api/v1/orders/{order_id}/cancel",
+        headers=_auth_header(user_token),
+    )
+    _assert_error(cancel, 409, "INVALID_ORDER_STATUS")
+
+    db_session.expire_all()
+    stored_order = db_session.get(Order, order_id)
+    assert stored_order is not None
+    assert stored_order.status == order_status
+    assert stored_order.cancelled_at is None
+    assert client.get(f"/api/v1/products/{product['id']}").json()["stock"] == 3
+
+
+@pytest.mark.api
+def test_cancel_order_isolation_and_missing(
+    client: TestClient,
+    admin_token: str,
+) -> None:
+    """TEST-047（取消部分）：他人订单与不存在订单取消均返回 404，不泄露订单信息。"""
+    _user_a_id, token_a = _register_and_login(client, email="cancel-a@example.com")
+    _user_b_id, token_b = _register_and_login(client, email="cancel-b@example.com")
+    product = _create_product(client, admin_token, name="取消隔离商品", price_cents=800, stock=5)
+    assert _add_to_cart(client, token_a, product["id"], 1).status_code == 201
+    order = _create_order(client, token_a).json()
+
+    other_user_cancel = client.post(
+        f"/api/v1/orders/{order['id']}/cancel",
+        headers=_auth_header(token_b),
+    )
+    _assert_error(other_user_cancel, 404, "ORDER_NOT_FOUND")
+    # 订单仍为 PENDING，库存保持扣减后的 4。
+    detail = client.get(f"/api/v1/orders/{order['id']}", headers=_auth_header(token_a))
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "PENDING"
+    assert detail.json()["cancelled_at"] is None
+    assert client.get(f"/api/v1/products/{product['id']}").json()["stock"] == 4
+
+    missing_cancel = client.post(
+        "/api/v1/orders/999999/cancel",
+        headers=_auth_header(token_a),
+    )
+    _assert_error(missing_cancel, 404, "ORDER_NOT_FOUND")
+
+    anonymous_cancel = client.post(f"/api/v1/orders/{order['id']}/cancel")
+    _assert_error(anonymous_cancel, 401, "NOT_AUTHENTICATED")

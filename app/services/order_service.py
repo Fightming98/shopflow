@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
     CartEmptyError,
+    InvalidOrderStatusError,
     OrderNotFoundError,
     ProductUnavailableError,
     StockInsufficientError,
@@ -100,6 +101,57 @@ class OrderService:
         if order is None:
             raise OrderNotFoundError()
         return order
+
+    def cancel_order(self, user_id: int, order_id: int) -> Order:
+        """用户取消自己的 PENDING 订单并恢复库存（REQ-016）。
+
+        通过带 user_id 与 status='PENDING' 条件的原子更新完成状态迁移：
+        同一订单只有一次请求能更新成功（影响 1 行），因此库存只会恢复一次；
+        重复/并发取消在第一步就失败，不会触达库存恢复逻辑。
+        """
+        now = utc_now()
+        try:
+            affected = self.orders.update_status_conditional(
+                order_id,
+                allowed_from=(OrderStatus.PENDING.value,),
+                new_status=OrderStatus.CANCELLED.value,
+                now=now,
+                user_id=user_id,
+                cancelled_at=now,
+            )
+            if affected == 0:
+                # 先回滚释放可能持有的写事务，再区分“不存在/非本人”与“状态不允许”。
+                self.db.rollback()
+                existing = self.orders.get_for_user(order_id, user_id, with_items=False)
+                if existing is None:
+                    raise OrderNotFoundError()
+                raise InvalidOrderStatusError()
+            # 状态迁移成功后，在同一事务内按明细恢复库存；失败则由 except 整体回滚。
+            self._restore_stock_for_order(order_id, now)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+        cancelled = self.orders.get_for_user(order_id, user_id)
+        if cancelled is None:
+            raise RuntimeError("订单取消后读取失败")
+        logger.info(
+            "order cancelled order_id=%s order_no=%s user_id=%s",
+            order_id,
+            cancelled.order_no,
+            user_id,
+        )
+        return cancelled
+
+    def _restore_stock_for_order(self, order_id: int, now: datetime) -> None:
+        """按订单明细数量逐项恢复库存；不检查商品 is_active，下架商品也要还库存。"""
+        items = self.orders.list_items_by_order(order_id)
+        for item in items:
+            affected = self.products.restore_stock(item.product_id, item.quantity, now)
+            if affected != 1:
+                # 库存恢复失败必须抛异常让调用方回滚订单状态，不能留下“已取消未还库存”。
+                raise RuntimeError(f"恢复商品 {item.product_id} 库存失败")
 
     def _create_order_once(self, user_id: int, shipping_address: str) -> Order:
         """单次下单事务：扣库存 → 写订单/明细 → 清空购物车，任一步失败整体回滚。"""

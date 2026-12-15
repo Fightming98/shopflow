@@ -130,6 +130,15 @@ class OrderRepository:
             conditions.append(Order.status == status)
         return self._list_with_item_counts(conditions, page=page, page_size=page_size)
 
+    def list_items_by_order(self, order_id: int) -> list[OrderItem]:
+        """按 product_id 升序读取订单全部明细，供取消时按统一顺序恢复库存。"""
+        stmt = (
+            select(OrderItem)
+            .where(OrderItem.order_id == order_id)
+            .order_by(OrderItem.product_id.asc(), OrderItem.id.asc())
+        )
+        return list(self.db.scalars(stmt).all())
+
     def update_status_conditional(
         self,
         order_id: int,
