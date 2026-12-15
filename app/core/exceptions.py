@@ -110,6 +110,18 @@ class StockInsufficientError(AppError):
     default_message = "商品库存不足"
 
 
+class ProductUnavailableError(AppError):
+    status_code = 409
+    code = "PRODUCT_UNAVAILABLE"
+    default_message = "商品已下架，无法购买"
+
+
+class CartItemNotFoundError(AppError):
+    status_code = 404
+    code = "CART_ITEM_NOT_FOUND"
+    default_message = "购物车商品不存在"
+
+
 def _error_content(code: str, message: str, details: Any = None) -> dict[str, Any]:
     """组装统一错误响应体；details 仅在存在时输出。"""
     # 所有处理器共用此函数，避免各接口出现字段拼写或层级不一致。
