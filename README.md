@@ -1,8 +1,8 @@
 # ShopFlow
 
-ShopFlow 是一个轻量级电商后端项目，使用 FastAPI + SQLAlchemy 2.0（同步）构建，覆盖「用户注册登录 → 商品浏览 → 购物车 → 下单 → 取消订单 → 管理员订单处理 → 实时通知（阶段 4）」的完整电商链路，同时作为 Python 后端工程化的学习实践项目。
+ShopFlow 是一个前后端同仓库的轻量级全栈电商项目：后端使用 FastAPI + SQLAlchemy 2.0（同步）构建，前端位于 `frontend/`，使用 Vue 3 + TypeScript + Vite 构建用户商城与管理员运营后台，共同覆盖「用户注册登录 → 商品浏览 → 购物车 → 下单 → 取消订单 → 管理员订单处理 → 实时通知（阶段 4）」的完整电商链路，同时作为 Python 后端工程化与前端全栈实践项目。
 
-当前仓库处于 **阶段 1（基础 MVP）完成状态**：已完成项目骨架、数据库迁移、认证与权限、分类与商品管理、库存调整、购物车、订单创建事务、订单查询、取消订单与库存恢复、管理员订单管理与状态机，并通过阶段 1 验收，对应版本标签 `v0.1.0`。
+当前仓库处于 **阶段 1（基础 MVP）完成状态**：后端已完成项目骨架、数据库迁移、认证与权限、分类与商品管理、库存调整、购物车、订单创建事务、订单查询、取消订单与库存恢复、管理员订单管理与状态机，并通过阶段 1 验收，对应版本标签 `v0.1.0`。前端工程（用户商城 + 管理后台）已按 `Prompt/前端工程开发任务书.md` 完成并与现有 FastAPI 后端真实对接。
 
 ## 技术栈
 
@@ -14,7 +14,12 @@ ShopFlow 是一个轻量级电商后端项目，使用 FastAPI + SQLAlchemy 2.0�
 | 认证与安全 | PyJWT 2.10.1（HS256 JWT）、pwdlib[argon2]（Argon2id 密码哈希） |
 | 数据库（阶段 1） | SQLite 文件 `shopflow.db`（WAL + 外键 + 忙等待超时） |
 | 测试与质量 | pytest、pytest-cov、httpx、ruff |
-| 环境管理 | Conda（Python 3.12）+ pip |
+| 环境管理（后端） | Conda（Python 3.12）+ pip |
+| 前端框架 | Vue 3.5.47、TypeScript 5.9.3（strict）、Vite 8.4.4 |
+| 前端 UI 与状态 | Element Plus 2.14.9、Pinia 4.1.0、Vue Router 5.7.1、Axios 1.22.0、lucide-vue-next 1.0.0 |
+| 前端样式 | CSS Variables + Scoped CSS |
+| 前端测试与质量 | Vitest 4.1.12、@vue/test-utils 2.6.0、Playwright 1.66.0、ESLint 10.17.0、vue-tsc 3.4.1 |
+| 包管理（前端） | npm（保留 `frontend/package-lock.json`） |
 
 ## 当前已实现功能
 
@@ -79,10 +84,52 @@ ShopFlow 是一个轻量级电商后端项目，使用 FastAPI + SQLAlchemy 2.0�
 - 请求日志中间件、统一日志配置；日志不记录密码、token、`password_hash`。
 - 阶段 1 仅依赖 SQLite 即可独立运行：`alembic upgrade head` → `uvicorn app.main:app --reload` → `/api/v1/health` 返回 200，无需 PostgreSQL、Redis、WebSocket 或 Docker。
 
+### 前端工程（`frontend/`）
+
+前端是独立的 Vue 3 + TypeScript + Vite 工程，通过 HTTP RESTful API 与 `app/` 下的 FastAPI 后端真实通信，分为两个业务区域：
+
+- **用户商城 Storefront**（`MainLayout`）：首页（分类导航与真实商品推荐）、商品列表（关键词/分类/价格区间筛选、排序、后端分页）、商品详情、用户注册/登录、购物车（数量修改、删除、清空、下架商品提示）、整单结算（收货地址校验与二次确认）、我的订单（状态筛选与分页）、订单详情（快照明细、仅待处理订单可取消）。
+- **管理员运营后台 Admin Console**（`AdminLayout`）：后台首页（功能入口与管理员信息，不展示虚构统计数据）、商品管理（新增/编辑/软删除；编辑接口不允许改库存）、分类管理（含商品禁止删除提示）、库存管理（API-014 增减库存与原因）、全局订单管理（状态/用户 ID 筛选，严格使用 `/admin/orders`）与订单详情（按后端状态机推进 PENDING → PAID → SHIPPED → COMPLETED 或取消）。
+
+实现要点：
+
+- 统一 Axios 客户端（`src/api/client.ts`）集中管理所有接口请求、JWT 自动注入、错误包络解析与 401 会话失效处理；页面不直接调用 Axios。
+- 金额在类型与请求中始终为整数「分」，仅展示层由 `formatMoney` 转为 `¥199.00` 形式。
+- Access token 存储于 `sessionStorage`，刷新页面后调用 `/users/me` 重新核实身份与角色；路由守卫仅做用户体验控制，后端负责最终权限校验。
+- 后端商品数据暂无图片字段，页面使用本地 CSS 图形与分类图标作为“商品示意图”，不虚构图片上传能力或经营统计数据。
+- 完整前端说明见 [frontend/README.md](frontend/README.md)，架构与开发规范见 [docs/FRONTEND_GUIDE.md](docs/FRONTEND_GUIDE.md)。
+
+前端单独启动（需先启动下方后端）：
+
+```bash
+cd frontend
+npm install
+npm run dev            # 访问 http://localhost:5173
+```
+
+前端检查与测试命令（在 `frontend/` 目录下执行）：
+
+```bash
+npm run type-check     # TypeScript strict 检查
+npm run lint           # ESLint
+npm run test:unit      # Vitest 单元测试（8 文件 / 57 用例）
+npm run test:e2e       # Playwright E2E（测试 A–E，自动启动隔离测试后端与 Vite）
+npm run build          # 生产构建，输出到 frontend/dist
+```
+
+> E2E 使用独立的 SQLite 测试数据库 `frontend/tests/e2e/.tmp/e2e_shopflow.db`（每次运行重建，已忽略），不会触碰本地开发数据库 `shopflow.db`；运行前请确保 8000 与 5173 端口未被占用。Windows 下 Git Bash 运行 Vitest 若遇到路径盘符大小写引起的 runner 错误，请在 PowerShell / CMD 中执行测试。
+
 ### 目录结构
 
 ```text
 shopflow/
+├── frontend/                # Vue 3 + TypeScript + Vite 前端工程
+│   ├── src/                 # api、components、layouts、router、stores、types、utils、views
+│   ├── tests/               # Vitest 单元测试与 Playwright E2E（含隔离测试后端脚本）
+│   ├── public/              # 静态资源
+│   ├── package.json / package-lock.json
+│   ├── vite.config.ts / vitest.config.ts / playwright.config.ts / eslint.config.js
+│   └── README.md
 ├── app/
 │   ├── main.py              # FastAPI 入口、中间件、生命周期
 │   ├── api/                 # 依赖注入 deps.py 与 v1 路由
@@ -157,14 +204,27 @@ uvicorn app.main:app --reload
 - Swagger 文档：<http://127.0.0.1:8000/docs>
 - 健康检查：<http://127.0.0.1:8000/api/v1/health>
 
-### 6. 运行测试与代码检查
+### 6. 前后端联合启动
+
+终端一（仓库根目录，启动后端）：
 
 ```bash
-python -m pytest --cov=app --cov-report=term-missing
-ruff check .
-ruff format --check .
-python -m pip check
+conda activate shopflow
+alembic upgrade head
+uvicorn app.main:app --reload
 ```
+
+终端二（启动前端）：
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+访问前端 <http://localhost:5173>；前端开发服务器在 `vite.config.ts` 中将 `/api` 代理到 `http://127.0.0.1:8000`，无需修改后端 CORS 配置。接口文档仍为 <http://127.0.0.1:8000/docs>。
+
+### 7. 运行测试与代码检查
 
 最近一次阶段 1 验收：275 passed / 0 failed / 0 skipped；整体行覆盖率 91%（含工作区未跟踪的 `app/scripts/seed_data.py`；不计该用户脚本时为 96%），`app/services/` 覆盖率 97.6%；`ruff check`、`ruff format --check`、`pip check` 与 Alembic 迁移检查全部通过。
 
@@ -185,6 +245,7 @@ python -m pip check
 | 阶段 2 | 第 4 周 | asyncio + PostgreSQL + AsyncSession、数据迁移 | 待开始 | `v0.2.0` |
 | 阶段 3 | 第 5 周 | Redis Cache-Aside 商品缓存与性能对比 | 待开始 | `v0.3.0` |
 | 阶段 4 | 第 6–7 周 | WebSocket + Redis Pub/Sub + Docker Compose | 待开始 | `v1.0.0` |
+| 前端工程 | — | Vue 3 用户商城 + 管理员运营后台（对接阶段 1 后端） | ✅ 已完成 | `frontend/` |
 
 ## 文档导航
 
@@ -197,5 +258,6 @@ python -m pip check
 5. [TESTING.md](docs/TESTING.md) — 测试规范与用例清单
 6. [ROADMAP.md](docs/ROADMAP.md) — 7 周任务与验收标准
 7. [DEPLOYMENT.md](docs/DEPLOYMENT.md) — 本地运行与 Docker 部署
-8. 实施报告：[第 1 周](docs/reports/WEEK1_IMPLEMENTATION_REPORT.md) · [第 2 周](docs/reports/WEEK2_IMPLEMENTATION_REPORT.md) · [第 3 周](docs/reports/WEEK3_IMPLEMENTATION_REPORT.md)
+8. 实施报告：[第 1 周](docs/reports/WEEK1_IMPLEMENTATION_REPORT.md) · [第 2 周](docs/reports/WEEK2_IMPLEMENTATION_REPORT.md) · [第 3 周](docs/reports/WEEK3_IMPLEMENTATION_REPORT.md) · [前端工程](docs/reports/FRONTEND_IMPLEMENTATION_REPORT.md)
 9. [DECISIONS.md](docs/DECISIONS.md) / [SECURITY.md](docs/SECURITY.md) — 技术决策与安全规范
+10. 前端文档：[frontend/README.md](frontend/README.md) — 安装、启动与测试；[docs/FRONTEND_GUIDE.md](docs/FRONTEND_GUIDE.md) — 前端架构、路由、API 层、状态管理、权限与异步后端升级兼容性
