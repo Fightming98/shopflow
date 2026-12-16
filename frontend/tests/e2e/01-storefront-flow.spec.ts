@@ -5,7 +5,6 @@ import {
   apiGetProduct,
   apiLogin,
   authHeaders,
-  registerFreshUser,
   API_BASE,
 } from './helpers'
 
@@ -15,7 +14,10 @@ import {
  * -> 结算 -> 地址 -> 创建订单 -> 查看订单详情
  */
 test('测试 A：用户购物全流程（真实后端）', async ({ page, request }) => {
-  const account = await registerFreshUser(request, 'flow')
+  const suffix = `${Date.now()}${Math.floor(Math.random() * 10000)}`
+  const email = `flow.${suffix}@example.com`
+  const password = 'Passw0rd123'
+  const nickname = `流程用户${suffix.slice(-4)}`
   const earphone = await apiFindProductByName(request, 'E2E 蓝牙耳机')
   const stockBefore = earphone.stock
 
@@ -45,11 +47,21 @@ test('测试 A：用户购物全流程（真实后端）', async ({ page, reques
   await expect(page.getByTestId('product-detail-price')).toHaveText('¥199.00')
   await expect(page.getByTestId('product-detail-stock')).toContainText('库存 50 件')
 
-  // 5. 未登录点击加入购物车会引导登录，登录后回跳商品详情
+  // 5. 未登录点击加入购物车会引导登录；通过注册页创建普通用户并登录，登录后回跳商品详情
   await page.getByTestId('add-to-cart-button').click()
   await expect(page).toHaveURL(/\/login\?redirect=/)
-  await page.getByPlaceholder('请输入邮箱，如 user@example.com').fill(account.email)
-  await page.getByPlaceholder('请输入密码').fill(account.password)
+  await page.getByTestId('login-register-link').click()
+  await expect(page).toHaveURL(/\/register\?redirect=/)
+  await page.getByPlaceholder('请输入邮箱，如 user@example.com').fill(email)
+  await page.getByPlaceholder('请输入昵称（1–50 个字符）').fill(nickname)
+  await page.getByPlaceholder('8–64 位，至少包含一个字母和一个数字').fill(password)
+  await page.getByPlaceholder('请再次输入密码').fill(password)
+  await page.getByTestId('register-submit-button').click()
+
+  await expect(page).toHaveURL(/\/login\?/)
+  await expect(page.getByText('注册成功，请使用新账号登录')).toBeVisible()
+  await expect(page.getByPlaceholder('请输入邮箱，如 user@example.com')).toHaveValue(email)
+  await page.getByPlaceholder('请输入密码').fill(password)
   await page.getByTestId('login-submit-button').click()
   await expect(page).toHaveURL(new RegExp(`/products/${earphone.id}$`))
   await expect(page.getByTestId('product-detail-name')).toHaveText('E2E 蓝牙耳机')
@@ -103,7 +115,7 @@ test('测试 A：用户购物全流程（真实后端）', async ({ page, reques
   await expect(page.getByTestId('order-items-table')).toContainText('¥199.00')
 
   // 校验后端真实数据：订单快照、状态、库存扣减与购物车清空
-  const token = await apiLogin(request, account.email, account.password)
+  const token = await apiLogin(request, email, password)
   const orderDetail = await apiGetOrder(request, token, orderId)
   expect(orderDetail.order_no).toBe(orderNo)
   expect(orderDetail.status).toBe('PENDING')
