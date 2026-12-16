@@ -226,7 +226,28 @@ npm run dev
 
 ### 7. 运行测试与代码检查
 
-最近一次阶段 1 验收：275 passed / 0 failed / 0 skipped；整体行覆盖率 91%（含工作区未跟踪的 `app/scripts/seed_data.py`；不计该用户脚本时为 96%），`app/services/` 覆盖率 97.6%；`ruff check`、`ruff format --check`、`pip check` 与 Alembic 迁移检查全部通过。
+后端（仓库根目录）：
+
+```bash
+python -m pytest --cov=app --cov-report=term-missing
+ruff check .
+ruff format --check .
+python -m pip check
+```
+
+前端（`frontend/` 目录）：
+
+```bash
+npm run type-check
+npm run lint
+npm run test:unit
+npm run test:e2e
+npm run build
+```
+
+最近一次阶段 1 后端验收：275 passed / 0 failed / 0 skipped；整体行覆盖率 91%（含工作区未跟踪的 `app/scripts/seed_data.py`；不计该用户脚本时为 96%），`app/services/` 覆盖率 97.6%；`ruff check`、`ruff format --check`、`pip check` 与 Alembic 迁移检查全部通过。
+
+前端验收结果：`vue-tsc --noEmit` 通过、ESLint 0 errors / 0 warnings、Vitest 8 个文件 57 个用例通过、Playwright E2E 5 个业务流程（测试 A–E）通过、`vite build` 成功；详见 [前端实施验收报告](docs/reports/FRONTEND_IMPLEMENTATION_REPORT.md)。
 
 ### 常用迁移命令
 
