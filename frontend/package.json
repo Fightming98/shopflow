@@ -1,0 +1,46 @@
+{
+  "name": "shopflow-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ShopFlow 电商前端工程（Vue 3 + TypeScript + Vite）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "type-check": "vue-tsc --noEmit",
+    "lint": "eslint .",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui"
+  },
+  "dependencies": {
+    "axios": "1.22.0",
+    "element-plus": "2.14.9",
+    "lucide-vue-next": "1.0.0",
+    "pinia": "4.1.0",
+    "vue": "3.5.47",
+    "vue-router": "5.7.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
+    "@vitejs/plugin-vue": "6.1.1",
+    "@vue/test-utils": "2.6.0",
+    "eslint": "10.17.0",
+    "eslint-plugin-vue": "10.13.0",
+    "globals": "17.15.0",
+    "jsdom": "29.0.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "4.1.12",
+    "vue-eslint-parser": "10.5.1",
+    "vue-tsc": "3.4.1"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

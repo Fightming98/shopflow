@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-ssr/
+coverage/
+playwright-report/
+blob-report/
+test-results/
+tests/e2e/.tmp/
+*.local
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
